@@ -339,6 +339,7 @@ def generate_shell_index_html():
         <button class="tab active" onclick="switchTab('spread.html', this)">📊 주요 채권 금리/스프레드</button>
         <button class="tab" onclick="switchTab('exchange.html', this)">💵 원/달러 환율 추이</button>
         <button class="tab" onclick="switchTab('trends.html', this)">📈 주간 동향 분석</button>
+        <button class="tab" onclick="switchTab('bond_value.html', this)">💎 저평가 채권 추천</button>
         <button class="tab" onclick="switchTab('report.html', this)">📑 위탁운용 분석보고서</button>
         <button class="tab" onclick="switchTab('news.html', this)">📰 채권/외환 주요 기사</button>
     </nav>

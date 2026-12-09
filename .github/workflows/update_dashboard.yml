@@ -2,8 +2,8 @@ name: Update Dashboard Data
 
 on:
   schedule:
-    # 06:00 KST (21:00 UTC prev day), 12:00 KST (03:00 UTC), 16:00 KST (07:00 UTC)
-    - cron: '0 3,7,21 * * *'
+    # 06:00 KST (21:00 UTC prev day), 12:00 KST (03:00 UTC), 16:00 KST (07:00 UTC), 19:00 KST (10:00 UTC, 시가평가수익률 확정 후)
+    - cron: '0 3,7,10,21 * * *'
   workflow_dispatch: # Allows manual trigger from GitHub UI
 
 jobs:
@@ -32,6 +32,10 @@ jobs:
           BOK_API_KEY: ${{ secrets.BOK_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: uv run spread.py
+
+      - name: Update undervalued bond recommendation (KOFIA)
+        continue-on-error: true
+        run: uv run bond_value.py
 
       - name: Commit and push changes
         run: |
