@@ -1,12 +1,15 @@
-name: Update Report (uploaded data)
+name: Update Report (uploaded data / kdicfoi 매매내역)
 
-# 보고서 화면에서 업로드한 암호화 자료(report_data_enc/*.enc)가 올라오면
-# 복호화 → 보고서 생성 → 다시 암호화된 report.html 을 커밋한다.
-# 필요한 Secrets: REPORT_PASSWORD (보고서 비밀번호), BOK_API_KEY (한국은행 ECOS)
+# ① 보고서 화면에서 업로드한 암호화 자료(report_data_enc/*.enc)
+# ② kdicfoi.github.io 업로드 사이트에 올린 운용사 일일 매매내역(kdicfoi 저장소 uploads/, 암호화) — 업로드 시 repository_dispatch(kdicfoi-upload)로 실행
+# → 복호화 → 매매내역 추출(Gemini) → 보고서 생성 → 다시 암호화된 report.html 을 커밋한다.
+# 필요한 Secrets: REPORT_PASSWORD (보고서 비밀번호), BOK_API_KEY (한국은행 ECOS), GEMINI_API_KEY (매매내역 분석)
 on:
   push:
     branches: [main]
     paths: ['report_data_enc/**']
+  repository_dispatch:
+    types: [kdicfoi-upload]
   workflow_dispatch:
 
 concurrency:
@@ -16,6 +19,7 @@ concurrency:
 jobs:
   build-report:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -45,6 +49,19 @@ jobs:
           REPORT_PASSWORD: ${{ secrets.REPORT_PASSWORD }}
         run: uv run report_inputs.py decrypt
 
+      - name: Fetch kdicfoi uploads
+        uses: actions/checkout@v4
+        with:
+          repository: kdicfoi/kdicfoi.github.io
+          path: kdicfoi_src
+          sparse-checkout: uploads
+
+      - name: Analyze uploaded trade files
+        env:
+          REPORT_PASSWORD: ${{ secrets.REPORT_PASSWORD }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: uv run report_tradefiles.py
+
       - name: Build reports
         env:
           REPORT_PASSWORD: ${{ secrets.REPORT_PASSWORD }}
@@ -55,15 +72,15 @@ jobs:
 
       - name: Remove decrypted data
         if: always()
-        run: rm -rf report_data/*.xls*
+        run: rm -rf report_data/*.xls* report_data/*.json
 
       - name: Commit and push
         run: |
           git config --global user.name 'github-actions[bot]'
           git config --global user.email 'github-actions[bot]@users.noreply.github.com'
-          git add report.html report_holdings.html
+          git add report.html report_holdings.html report_trades_enc/ledger.enc 2>/dev/null || true
           if git diff --staged --quiet; then echo "변경 없음"; exit 0; fi
-          git commit -m "chore: 위탁운용 보고서 자동 생성 (업로드 자료 반영)"
+          git commit -m "chore: 위탁운용 보고서 자동 생성 (업로드 자료·운용사 매매내역 반영)"
           for i in 1 2 3; do
             git pull --rebase origin main && git push origin HEAD:main && exit 0
             sleep 10

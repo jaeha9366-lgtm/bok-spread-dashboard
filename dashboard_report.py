@@ -88,6 +88,165 @@ def load_trades():
     return os.path.basename(f), t
 
 
+# ============================================================ 운용사 일일 매매내역 (kdicfoi 업로드 → report_tradefiles.py 장부)
+MAIL_JSON = os.path.join(DATA_DIR, "trade_ledger.json")
+
+
+def _fx_series():
+    try:
+        fx = pd.read_csv("usd_krw_3years.csv")
+        return pd.Series(pd.to_numeric(fx["15:30 종가"], errors="coerce").values, index=pd.to_datetime(fx["날짜"])).dropna().sort_index()
+    except Exception:
+        return pd.Series(dtype=float)
+
+
+def map_mail_fund(name, code, funds):
+    """메일의 펀드명·코드 → 보고서 펀드 코드."""
+    if code and str(code).strip() in funds:
+        return str(code).strip()
+    name = str(name or "")
+    m = re.search(r"해외\S*\s*유니버스\s*(\d+)\s*호", name)
+    key = ("O", int(m.group(1)), "") if m else None
+    if not key:
+        m = re.search(r"일임\s*채권형\s*(\d+)\s*호", name)
+        key = ("D", int(m.group(1)), "") if m else None
+    if not key:
+        m = re.search(r"유니버스\s*(\d+)\s*호\s*\(?\s*(은행|생보)?", name)
+        key = ("U", int(m.group(1)), m.group(2) or "") if m else None
+    if not key:
+        return None
+    for c, f in funds.items():
+        mt = f["meta"]
+        if mt["g"] == key[0] and mt["no"] == key[1] and (key[0] != "U" or not key[2] or mt["t"] == key[2]):
+            return c
+    return None
+
+
+def load_mail(funds):
+    """→ (mail 거래 DataFrame, 수신상태 DataFrame, 메타)"""
+    empty = pd.DataFrame()
+    if not os.path.exists(MAIL_JSON):
+        return empty, empty, None
+    recs = json.load(open(MAIL_JSON, encoding="utf-8"))
+    fx = _fx_series()
+    rows, st = [], []
+    err = 0
+    for r in recs:
+        if r.get("status") != "ok":
+            err += 1
+            continue
+        d = pd.Timestamp(r["trade_date"])
+        for f in r.get("funds") or []:
+            st.append({"date": d, "code": map_mail_fund(f.get("name"), f.get("code"), funds), "name": f.get("name"),
+                       "mgr": r.get("mgr", ""), "no_trade": bool(f.get("no_trade"))})
+        for t in r.get("trades") or []:
+            code = map_mail_fund(t.get("fund"), t.get("fund_code"), funds)
+            ccy = (t.get("ccy") or "KRW").upper()
+            face, amt, price = t.get("face"), t.get("amount"), t.get("price")
+            if t.get("cat") == "채권":
+                base = amt if amt else (face * price / 100 if (face and price and 20 < price < 200) else face)
+            else:
+                base = face if face else amt
+            rate = 1.0 if ccy == "KRW" else (float(fx.asof(d)) if len(fx) and ccy == "USD" else np.nan)
+            krw = (base or 0) * rate if pd.notna(rate) else np.nan
+            if t.get("cat") != "채권":
+                krw = np.nan  # FX·환전·스왑은 원화 환산하지 않음(표기 단위가 제각각)
+            bond = t.get("cat") == "채권" and t.get("side") in ("매수", "매도")
+            rows.append({"date": d, "code": code, "fname": t.get("fund"), "mgr": r.get("mgr", ""), "cat": t.get("cat"),
+                         "asset": ("국내채권" if ccy == "KRW" else "해외채권") if t.get("cat") == "채권" else t.get("cat"),
+                         "side": ("매입" if t.get("side") == "매수" else "매도") if bond else f"{t.get('cat')} {t.get('side')}",
+                         "item": t.get("item") or "", "isin": t.get("isin"), "mat": pd.to_datetime(t.get("mat"), errors="coerce"),
+                         "face": face or 0, "amt": krw, "pnl": 0.0, "pnl_r": 0.0, "ccy": ccy, "rate": t.get("rate"),
+                         "price": price, "settle": t.get("settle"), "src": "업로드"})
+    mt = pd.DataFrame(rows)
+    ms = pd.DataFrame(st)
+    if len(mt):
+        mt = mt.drop_duplicates(["date", "code", "side", "item", "face"])
+        mt["mat_y"] = ((mt["mat"] - mt["date"]).dt.days / 365.0).clip(lower=0)
+        mt["bucket"] = mt["mat_y"].apply(lambda m: next((b[2] for b in MAT_BUCKETS if b[0] <= m < b[1]), "만기 미상") if pd.notna(m) else "만기 미상")
+    if len(ms):
+        ms = ms.drop_duplicates(["date", "code", "no_trade"])
+    meta = {"n": len(recs), "err": err,
+            "last": f"{max([pd.Timestamp(r['trade_date']) for r in recs if r.get('trade_date')]):%Y-%m-%d}" if recs else None}
+    return mt, ms, meta
+
+
+def merge_trades(trades, mail_tr):
+    """엑셀 매매자료 + (엑셀 마지막 거래일 이후) 메일 채권 매매 → 매매 동향·회전율 계산용."""
+    if not len(mail_tr):
+        return trades, None
+    bond = mail_tr[mail_tr["side"].isin(["매입", "매도"]) & mail_tr["code"].notna() & mail_tr["amt"].notna()].copy()
+    cut = trades["date"].max() if len(trades) else None
+    if cut is not None:
+        bond = bond[bond["date"] > cut]
+    if not len(bond):
+        return trades, cut
+    cols = [c for c in trades.columns] if len(trades) else list(bond.columns)
+    bond = bond.reindex(columns=list(dict.fromkeys(cols + ["src"])))
+    out = pd.concat([trades.assign(src="엑셀") if len(trades) else trades, bond], ignore_index=True)
+    return out, cut
+
+
+def mail_rows(df, funds):
+    short = {c: f["meta"]["short"] for c, f in funds.items()}
+    out = []
+    for _, x in df.sort_values(["date", "code"], ascending=[False, True]).iterrows():
+        out.append({"d": f"{x['date']:%m/%d}", "f": short.get(x["code"], x["fname"] or "?"), "m": x["mgr"], "s": x["side"], "i": x["item"],
+                    "r": rnd(x["rate"], 3) if pd.notna(x["rate"]) else None, "p": rnd(x["price"], 4) if pd.notna(x["price"]) else None,
+                    "face": rnd(x["face"], 0), "ccy": x["ccy"], "amt": rnd(x["amt"] / EOK, 1) if pd.notna(x["amt"]) else None,
+                    "st": x["settle"] if isinstance(x["settle"], str) else ""})
+    return out
+
+
+def mail_period(mail_tr, mail_st, b, e, funds):
+    if not len(mail_st) and not len(mail_tr):
+        return None
+    t = mail_tr[(mail_tr["date"] > b) & (mail_tr["date"] <= e)] if len(mail_tr) else mail_tr
+    s = mail_st[(mail_st["date"] > b) & (mail_st["date"] <= e)] if len(mail_st) else mail_st
+    if not len(t) and not len(s):
+        return None
+    return {"n": int(len(t)), "days": int(s["date"].nunique()) if len(s) else 0, "rows": mail_rows(t, funds) if len(t) else []}
+
+
+def mail_latest(mail_tr, mail_st, mmeta, funds, order, trades_all, dmax, ndays=10):
+    """최근 영업일 수신 현황 + 최근 매매 + 회전율(메일 반영 최신)."""
+    if mmeta is None:
+        return None
+    days = sorted(set(list(mail_st["date"]) if len(mail_st) else []) | set(list(mail_tr["date"]) if len(mail_tr) else []), reverse=True)[:ndays]
+    days = sorted(days)
+    active = [c for c in order if funds[c]["meta"]["last"] >= dmax - pd.Timedelta(days=7)]
+    grid = []
+    for c in active:
+        cells = []
+        for d in days:
+            n = int(((mail_tr["code"] == c) & (mail_tr["date"] == d)).sum()) if len(mail_tr) else 0
+            nb = int(((mail_tr["code"] == c) & (mail_tr["date"] == d) & mail_tr["side"].isin(["매입", "매도"])).sum()) if len(mail_tr) else 0
+            got = bool(((mail_st["code"] == c) & (mail_st["date"] == d)).any()) if len(mail_st) else False
+            cells.append({"n": n, "nb": nb, "s": "T" if n else ("N" if got else "")})
+        grid.append({"c": c, "n": funds[c]["meta"]["short"], "g": funds[c]["meta"]["g"], "cells": cells})
+    # 회전율 (연초~최신 메일일): 기준가 자료 이후 구간은 마지막 순자산 기준
+    last = max(days) if days else dmax
+    tos = []
+    for c in active:
+        s = funds[c]["df"]
+        first = s.index[0]
+        t = trades_all[(trades_all["code"] == c) & trades_all["side"].isin(["매입", "매도"]) & (trades_all["date"] >= first) & (trades_all["date"] <= last)] if len(trades_all) else trades_all
+        avg = s.loc[first:dmax, "aum"].mean()
+        if not avg or not len(t):
+            continue
+        days_n = (last - first).days + 1
+        ytd = t["amt"].sum() / 2 / avg * 100
+        ann = ytd * 365 / days_n
+        use_ann = days_n >= COMP["ann_min_days"]
+        status = "위반" if ytd > COMP["to_limit"] else ("근접" if (ytd >= COMP["to_near"] or (use_ann and ann > COMP["to_limit"])) else "정상")
+        mail_amt = t[t.get("src", pd.Series("엑셀", index=t.index)) == "업로드"]["amt"].sum() if "src" in t.columns else 0
+        tos.append({"c": c, "n": funds[c]["meta"]["short"], "ytd": rnd(ytd, 1), "ann": rnd(ann, 1), "util": rnd(ytd / COMP["to_limit"] * 100, 1),
+                    "mail": rnd(mail_amt / EOK, 1), "status": status})
+    recent = mail_tr[mail_tr["date"] >= (days[0] if days else dmax)] if len(mail_tr) else mail_tr
+    return {"last": f"{last:%Y-%m-%d}", "days": [f"{d:%Y-%m-%d}" for d in days], "grid": grid, "to": tos,
+            "rows": mail_rows(recent, funds)[:60] if len(recent) else [], "n": mmeta["n"], "err": mmeta["err"]}
+
+
 def load_hedges():
     out = {}
     for f in glob.glob(os.path.join(DATA_DIR, "*헤지*.xls*")):
@@ -617,6 +776,11 @@ def main():
     src_tr, trades = load_trades()
     hedges = load_hedges()
     funds = build_funds(nav, hedges)
+    mail_tr, mail_st, mmeta = load_mail(funds)
+    trades_x = trades
+    trades, mail_cut = merge_trades(trades, mail_tr)
+    if mmeta:
+        print(f"운용사 매매내역 파일 {mmeta['n']}건 (분석 오류 {mmeta['err']}건), 거래 {len(mail_tr)}건 — 엑셀 매매자료 이후 채권 매매 {len(trades) - len(trades_x)}건 반영")
     dates = sorted(nav["date"].unique())
     dates = [pd.Timestamp(d) for d in dates]
     dmin, dmax = dates[0], dates[-1]
@@ -646,6 +810,7 @@ def main():
             p["mkt"] = market_period(mk, b, e)
             p["tr"] = trade_period(trades, b, e, funds)
             p["comp"] = compliance_period(funds, order, b, e, dmin, trades)
+            p["mail"] = mail_period(mail_tr, mail_st, b, e, funds)
             p["cm"], p["chk"] = comments(p, kind)
             head, cchk = compliance_comments(p["comp"])
             p["cm"].insert(0, head)
@@ -674,7 +839,10 @@ def main():
                       for c in order]}
     for plist in periods.values():
         plist.reverse()  # 최신순
-    data = {"meta": meta, "periods": periods, "daily": daily}
+    if mmeta:
+        meta["src"].append(f"운용사 일일 매매내역 업로드 {mmeta['n']}건 (최근 {mmeta['last']})")
+    data = {"meta": meta, "periods": periods, "daily": daily,
+            "mail": mail_latest(mail_tr, mail_st, mmeta, funds, order, trades, dmax)}
     js = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     with open("report_template.html", encoding="utf-8") as f:
         tpl = f.read()

@@ -220,6 +220,29 @@
     return h + '<p class="note">※ 이수·이체(현물 이관)는 매매 규모·회전율에서 제외. 가중만기는 결제액 가중 잔존만기. 손익률 = 매매손익 ÷ 결제액.</p>';
   }
 
+  function mailRows(list) {
+    return list.map((x) => `<tr>${L(x.d)}${L(esc(x.m))}${L(esc(x.f))}${L(esc(x.s))}${L(esc(x.i))}${N(x.r, 3)}${N(x.p, 2)}${N(x.face, 0)}${L(esc(x.ccy))}${N(x.amt, 1)}${L(esc(x.st))}</tr>`);
+  }
+  function sMail(p) {
+    const M = D.mail, head = [THL('일자'), THL('운용사'), THL('펀드'), THL('구분'), THL('종목'), '금리(%)', '단가·환율', '액면·수량', THL('통화'), '원화(억)', THL('결제일')];
+    let h = '';
+    if (p.mail && p.mail.rows.length) h += `<h3>기간 중 운용사 보고 매매 (${nf(p.mail.n, 0)}건)</h3>` + table(head, mailRows(p.mail.rows));
+    else if (p.mail) h += empty(`기간 중 매매내역 제출 ${p.mail.days}일 — 보고된 매매 없음`);
+    if (M) {
+      const mk = { T: (c) => `<span style="color:#4f46e5;font-weight:700">매매 ${c.n}</span>`, N: () => '<span style="color:#64748b">거래없음</span>', '': () => '<span style="color:#dc2626">미제출</span>' };
+      h += `<h3>최근 제출 현황 (업로드 기준, 최신 ${md(M.last)})</h3>` + table([THL('펀드'), ...M.days.map(md)],
+        M.grid.map((g) => `<tr>${L(esc(g.n))}${g.cells.map((c) => `<td>${mk[c.s](c)}</td>`).join('')}</tr>`));
+      if (M.to.length) {
+        const badge = (s) => s === '위반' ? '<span class="neg-strong">위반</span>' : s === '근접' ? '<span style="color:#d97706;font-weight:700">근접</span>' : '정상';
+        h += `<h3>매매회전율 — 업로드 매매내역 반영 최신 (${md(M.last)}까지)</h3>` + table([THL('펀드'), '연초 이후(%)', '연환산(%)', '한도 소진율(%)', '업로드 반영 매매(억)', THL('판정')],
+          M.to.map((x) => `<tr>${L(esc(x.n))}${N(x.ytd, 1)}${N(x.ann, 1)}${N(x.util, 1)}${N(x.mail, 1)}${L(badge(x.status))}</tr>`));
+      }
+      if (M.rows.length) h += `<h3>최근 보고 매매 내역</h3>` + table(head, mailRows(M.rows));
+      h += `<p class="note">※ kdicfoi.github.io 에 업로드한 운용사 일일 매매(거래)내역(엑셀·PDF)을 AI(Gemini)로 표로 정리한 자료입니다(파일 ${nf(M.n, 0)}건${M.err ? `, 분석 오류 ${M.err}건은 다음 실행 때 재시도` : ''}). 채권매매 손익률 엑셀의 마지막 거래일 이후 채권 매수·매도는 매매 동향과 회전율 점검에 합산(원화 환산: 외화는 서울외환 종가, 금액이 없으면 액면 기준 추정). FX·환전·스왑은 회전율에서 제외. 기준가 자료 이후 기간의 회전율은 마지막 순자산 평균 기준 추정.</p>`;
+    }
+    return h || empty('업로드된 운용사 매매내역이 없습니다.');
+  }
+
   function sDisc(p) {
     const F = p.funds.filter((f) => f.g === 'D');
     const rows = F.map((f) => `<tr>${L(fname(f))}${L(f.st === '해지' ? `해지 (${f.last})` : '운용 중')}${N(f.r, 3)}${N(f.rb, 3)}${S(f.ex, 1)}${N(f.ytd, 3)}${N(f.aumL, 0)}${S(f.flow, 0)}${N(f.d, 2)}${N(f.y, 2)}</tr>`);
@@ -269,6 +292,7 @@
       ['s-flow', '순자산 및 자금 유출입', sFlow(p), true],
       ['s-trade', '매매 동향 및 실현손익', sTrade(p), true]
     ];
+    if (D.mail || p.mail) S_.push(['s-mail', '운용사 일일 매매내역 (업로드)', sMail(p), true]);
     if (has('D')) S_.push(['s-disc', '일임 채권형', sDisc(p), true]);
     if (has('O')) S_.push(['s-os', '해외채권형 및 환헤지', sOverseas(p), true]);
     S_.push(['s-ytd', '연초 이후 누적 성과', sYtd(p), true]);
