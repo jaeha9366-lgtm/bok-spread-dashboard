@@ -52,6 +52,18 @@ export default {
     try {
       if (!env.GH_TOKEN || !env.UPLOAD_PASSWORD) return json({ error: '중계 서버 설정(GH_TOKEN/UPLOAD_PASSWORD)이 비어 있습니다.' }, 500);
 
+      if (url.pathname === '/kofia' && req.method === 'POST') {
+        // 금융투자협회 채권정보센터 시가평가수익률 조회 중계 (해외 IP 차단 회피용, 공개 조회 1종만 허용)
+        const body = await req.text();
+        if (body.length > 8000 || !body.includes('<pfmSvcName>BISBndSrtPrcSrchSO</pfmSvcName>')) return json({ error: '허용되지 않은 요청' }, 400);
+        const r = await fetch('https://www.kofiabond.or.kr/proframeWeb/XMLSERVICES/', {
+          method: 'POST', body,
+          headers: { 'Content-Type': 'text/xml; charset=utf-8', 'User-Agent': 'Mozilla/5.0 (compatible; foi-dashboard)',
+                     Referer: 'https://www.kofiabond.or.kr/websquare/websquare.html?w2xPath=/xml/main.xml' },
+        });
+        return new Response(await r.arrayBuffer(), { status: r.status, headers: { ...h, 'Content-Type': 'text/xml; charset=utf-8' } });
+      }
+
       if (url.pathname === '/upload' && req.method === 'POST') {
         const b = await req.json();
         if (!(await sameSecret(String(b.password || ''), env.UPLOAD_PASSWORD))) {

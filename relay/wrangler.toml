@@ -2,3 +2,7 @@ name = "foi-trend-relay"
 main = "worker.js"
 compatibility_date = "2025-06-01"
 workers_dev = true
+
+# 금융투자협회(국내 IP만 허용) 중계를 위해 서울 인근에서 실행
+[placement]
+region = "aws:ap-northeast-2"

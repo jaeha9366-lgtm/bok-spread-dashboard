@@ -23,6 +23,8 @@ YIELD_CSV = os.path.join(ROOT, "bond_yields.csv")
 OUT_XLSX = os.path.join(ROOT, "bond_value.xlsx")
 OUT_HTML = os.path.join(ROOT, "bond_value.html")
 URL = "https://www.kofiabond.or.kr/proframeWeb/XMLSERVICES/"
+RELAY_URL = "https://foi-trend-relay.jaeha9366.workers.dev/kofia"   # relay/worker.js
+_STATE = {"relay": os.environ.get("KOFIA_VIA_RELAY") == "1"}
 
 KTB = ("국고채", "1010000")
 BONDS = [  # (표시명, 금투협 채권종류 코드)
@@ -57,15 +59,24 @@ def _query(s, items, d1, d2):
     msg = ('<?xml version="1.0" encoding="utf-8"?><message><proframeHeader><pfmAppName>BIS-KOFIABOND</pfmAppName>'
            '<pfmSvcName>BISBndSrtPrcSrchSO</pfmSvcName><pfmFnName>selectTrm</pfmFnName></proframeHeader>'
            f'<systemHeader></systemHeader><BISBndSrtPrcTrmDTO>{body}</BISBndSrtPrcTrmDTO></message>')
-    for attempt in range(3):
+    for attempt in range(4):
+        url = RELAY_URL if _STATE["relay"] else URL
         try:
-            r = s.post(URL, data=msg.encode("utf-8"), headers={"Content-Type": "text/xml; charset=utf-8"}, timeout=120)
+            r = s.post(url, data=msg.encode("utf-8"), headers={"Content-Type": "text/xml; charset=utf-8"},
+                       timeout=(10, 120) if url == URL else 120)
             r.raise_for_status()
             t = r.content.decode("utf-8", "replace")
+            if "<proframeHeader>" not in t:
+                raise RuntimeError("응답 형식 오류")
             break
         except Exception as e:
-            print(f"  조회 실패({attempt + 1}/3): {e}")
-            time.sleep(5 * (attempt + 1))
+            print(f"  조회 실패({attempt + 1}/4, {'중계' if _STATE['relay'] else '직접'}): {str(e)[:160]}")
+            if not _STATE["relay"]:
+                # 금융투자협회는 해외 IP(GitHub Actions 등) 접속을 막음 → 국내 위치 중계 서버로 전환
+                _STATE["relay"] = True
+                print("  → 중계 서버(Cloudflare, 서울 인근 실행) 경유로 전환")
+                continue
+            time.sleep(5 * attempt)
     else:
         raise RuntimeError("금융투자협회 조회 실패")
     out = {it: {} for it in items}

@@ -244,6 +244,32 @@ def summary_para(calc, dxy, jpy):
     return para(SUMMARY_PP, runs)
 
 
+def drop_plan(xml):
+    """본문 표에서 '차주계획' 행들(운용가능 자금·운용계획 및 특이사항·경평 계량지표)을 지워 한 페이지로 맞춘다."""
+    k = xml.find('차주계획')
+    if k < 0:
+        return xml
+    i = xml.rfind('<hp:tbl ', 0, k)
+    j = xml.find('</hp:tbl>', k) + len('</hp:tbl>')
+    tbl = xml[i:j]
+    tc = tbl[tbl.rfind('<hp:tc ', 0, tbl.find('차주계획')):]
+    plan_row = int(re.search(r'rowAddr="(\d+)"', tc).group(1))
+    plan_h = int(re.search(r'<hp:cellSz width="\d+" height="(\d+)"/>', tc).group(1))
+    rows = re.findall(r'<hp:tr>.*?</hp:tr>', tbl, re.DOTALL)
+    keep = [r for r in rows if max(int(a) for a in re.findall(r'rowAddr="(\d+)"', r)) < plan_row]
+    new = tbl[:tbl.find('<hp:tr>')] + ''.join(keep) + '</hp:tbl>'
+    new = re.sub(r'rowCnt="\d+"', f'rowCnt="{plan_row}"', new, count=1)
+    new = re.sub(r'(<hp:sz width="\d+" widthRelTo="\w+" height=")(\d+)',
+                 lambda m: m.group(1) + str(int(m.group(2)) - plan_h), new, count=1)
+    xml = xml[:i] + new + xml[j:]
+    # 표를 담은 문단의 줄 높이(캐시)도 줄여 준다
+    p_end = xml.find('</hp:p>', i + len(new))
+    seg = xml[i + len(new):p_end]
+    seg2 = re.sub(r'(vertsize|textheight|baseline)="(\d+)"',
+                  lambda m: f'{m.group(1)}="{max(0, int(m.group(2)) - plan_h)}"', seg)
+    return xml[:i + len(new)] + seg2 + xml[p_end:]
+
+
 def cmd_build(a):
     calc = json.load(open(os.path.join(a.work, 'calc.json'), encoding='utf-8'))
     content = json.load(open(a.content, encoding='utf-8'))
@@ -270,6 +296,7 @@ def cmd_build(a):
 
     t_old = re.search(r'금융시장 주간 동향[^<]*', xml).group(0)
     xml = xml.replace(t_old, calc['title'], 1)
+    xml = drop_plan(xml)
 
     os.makedirs(a.out, exist_ok=True)
     out = os.path.join(a.out, calc['filename'])

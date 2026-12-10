@@ -157,9 +157,6 @@ def build_docx(m, d, out):
         txt, col = sign((v[1] - v[0]) * k, unit, 1)
         cp = cells[3].paragraphs[0]; cp.alignment = WD_ALIGN_PARAGRAPH.RIGHT; run(cp, txt, bold=True, color=col)
 
-    p = doc.add_paragraph(); p.paragraph_format.space_before = Pt(10)
-    run(p, f"□ 운용 계획 ({c['plan_period']}) : 신규운용 현황·수익률·차주계획(운용가능 자금 등)은 한글(HWPX) 파일 양식을 참고하여 작성",
-        color=GRAY, size=9.5)
     doc.save(out)
 
 
@@ -254,7 +251,7 @@ th.l,td.l{text-align:left}.up{color:var(--up);font-weight:700}.down{color:var(--
       <h3>금주 동향 (${esc(c.trend_period)})</h3><div class="charts">${imgs}</div>
       ${para('미국금리', t.us, c.us_chg)}${para('한국금리', t.kr, c.kr_chg)}${para('원/달러 환율', t.fx, c.fx_chg)}
       <div class="summ">${summ}</div>
-      <p class="meta">운용 계획 기간: ${esc(c.plan_period)} · 신규운용 현황·수익률·차주계획(운용가능 자금 등) 칸은 한글 파일에서 확인</p>`;
+      <p class="meta">운용 계획 기간: ${esc(c.plan_period)} · 신규운용 현황·수익률 칸은 한글 파일에서 확인</p>`;
   }
   function render() {
     seg();
